@@ -4,7 +4,7 @@ import { CHARSETS, SHADES } from '../core/charsets';
 import { ArtDocument, DocumentJSON, Layer, blankLayer } from '../core/document';
 import { getPixel, setPixel } from '../core/halfblock';
 
-export type Tool = 'type' | 'select' | 'brush' | 'half' | 'shade' | 'line' | 'rect' | 'fill' | 'pick';
+export type Tool = 'type' | 'select' | 'brush' | 'half' | 'shade' | 'line' | 'rect' | 'ellipse' | 'fill' | 'pick';
 export type Stroke = 'char' | 'half' | 'single' | 'double';
 export type FillMode = 'both' | 'char' | 'colour';
 
@@ -16,6 +16,7 @@ export const TOOLS: { id: Tool; label: string; key: string }[] = [
   { id: 'shade', label: 'Shade', key: 'D' },
   { id: 'line', label: 'Line', key: 'L' },
   { id: 'rect', label: 'Rectangle', key: 'R' },
+  { id: 'ellipse', label: 'Ellipse', key: 'O' },
   { id: 'fill', label: 'Fill', key: 'F' },
   { id: 'pick', label: 'Eyedropper', key: 'E' },
 ];
@@ -37,6 +38,8 @@ export const normRect = (x0: number, y0: number, x1: number, y1: number): Rect =
 
 const HISTORY_LIMIT = 500;
 
+export const DEFAULT_STROKES: Partial<Record<Tool, Stroke>> = { brush: 'char', line: 'char', rect: 'single', ellipse: 'char', fill: 'char' };
+
 export class Editor {
   doc: ArtDocument;
   cursor = { x: 0, y: 0 };
@@ -44,10 +47,15 @@ export class Editor {
   bg = 0;
   blink = false;
   tool: Tool = 'type';
-  stroke: Stroke = 'char';
+  /** Stroke style per tool, remembered separately: a rectangle is a single-line box by default. */
+  strokes: Partial<Record<Tool, Stroke>> = { ...DEFAULT_STROKES };
+  /** Draw mirrored across the vertical (x) and horizontal (y) centre lines. */
+  mirrorX = false;
+  mirrorY = false;
   rectFilled = false;
   fillMode: FillMode = 'both';
-  brushChar = '█';
+  /** The current character: what brushes, lines and fills draw. Typing and picking a glyph set it. */
+  brushChar = '░';
   insert = false;
   charset = 0;
   selection: Rect | null = null;
@@ -73,6 +81,14 @@ export class Editor {
 
   emit(kind: ChangeKind, rect?: Rect): void {
     for (const fn of this.listeners) fn({ kind, rect });
+  }
+
+  get stroke(): Stroke {
+    return this.strokes[this.tool] ?? 'char';
+  }
+
+  set stroke(v: Stroke) {
+    this.strokes[this.tool] = v;
   }
 
   get attr(): number {
@@ -261,6 +277,7 @@ export class Editor {
     }
     this.set(x, y, ch, this.attr);
     this.end();
+    if (ch !== ' ') this.brushChar = ch;
     if (x < this.doc.width - 1) this.cursor.x++;
     this.emit('state');
   }
@@ -479,8 +496,26 @@ export class Editor {
 
   // ---- drawing tools -------------------------------------------------------------------------
 
-  /** Brush or box-line stroke from the previous cell to (x, y). */
+  /** The mirror images of a cell (itself first), across the canvas centre lines. */
+  mirrors(x: number, y: number, w = this.doc.width, h = this.doc.height): [number, number, boolean, boolean][] {
+    const out: [number, number, boolean, boolean][] = [[x, y, false, false]];
+    if (this.mirrorX) out.push([w - 1 - x, y, true, false]);
+    if (this.mirrorY) out.push([x, h - 1 - y, false, true]);
+    if (this.mirrorX && this.mirrorY) out.push([w - 1 - x, h - 1 - y, true, true]);
+    return out.filter((m, i) => out.findIndex((o) => o[0] === m[0] && o[1] === m[1]) === i);
+  }
+
+  /** Brush or box-line stroke from the previous cell to (x, y), mirrored when mirroring is on. */
   brushTo(px: number | null, py: number | null, x: number, y: number, erase = false): void {
+    const w = this.doc.width, h = this.doc.height;
+    const flip = (v: number, size: number, on: boolean) => (on ? size - 1 - v : v);
+    for (const [, , fx, fy] of this.mirrors(x, y)) {
+      const ch = fy ? mirror(fx ? mirror(this.brushChar, 'x') : this.brushChar, 'y') : fx ? mirror(this.brushChar, 'x') : this.brushChar;
+      this.brushSegment(px === null ? null : flip(px, w, fx), py === null ? null : flip(py, h, fy), flip(x, w, fx), flip(y, h, fy), erase, ch);
+    }
+  }
+
+  private brushSegment(px: number | null, py: number | null, x: number, y: number, erase: boolean, ch: string): void {
     const cells = px === null || py === null ? [[x, y]] : lineCells(px, py, x, y);
     if (erase) {
       for (const [cx, cy] of cells) this.set(cx, cy, ...this.blank);
@@ -490,7 +525,21 @@ export class Editor {
       this.boxPath(cells, this.stroke === 'double' ? 2 : 1);
       return;
     }
-    for (const [cx, cy] of cells) this.set(cx, cy, this.brushChar, this.attr);
+    for (const [cx, cy] of cells) this.set(cx, cy, ch, this.attr);
+  }
+
+  /** Half-block stroke in pixel coordinates, mirrored when mirroring is on. */
+  halfStroke(px: number | null, py: number | null, x: number, y: number, color: number): void {
+    const w = this.doc.width, h = this.doc.height * 2;
+    for (const [mx, my, fx, fy] of this.mirrors(x, y, w, h)) {
+      if (px === null || py === null) this.halfPixel(mx, my, color);
+      else this.halfLine(fx ? w - 1 - px : px, fy ? h - 1 - py : py, mx, my, color);
+    }
+  }
+
+  /** Shade a cell (and its mirror images). */
+  shadeAt(x: number, y: number, darker: boolean): void {
+    for (const [mx, my] of this.mirrors(x, y)) this.shade(mx, my, darker);
   }
 
   /** Links each cell has gained in the current brush stroke (so a stroke's ends stay ends). */
@@ -581,6 +630,15 @@ export class Editor {
     }
   }
 
+  /** Ellipse in the box r: cells, half-block pixels or (filled) solid. */
+  ellipse(r: Rect, color = this.fg): void {
+    if (this.stroke === 'half') {
+      for (const [x, y] of ellipseCells(r, this.rectFilled)) this.halfPixel(x, y, color);
+      return;
+    }
+    for (const [x, y] of ellipseCells(r, this.rectFilled)) this.set(x, y, this.brushChar, this.attr);
+  }
+
   shade(x: number, y: number, darker: boolean): void {
     const [c, a] = this.get(x, y);
     let i = SHADES.indexOf(c);
@@ -590,8 +648,14 @@ export class Editor {
     this.set(x, y, ch, ch === ' ' ? pack(fgOf(a), this.bg) : this.attr);
   }
 
-  /** Flood fill from (x, y) over cells that match the start cell. */
+  /** Flood fill from (x, y) over cells that match the start cell, and from its mirror images. */
   floodFill(x: number, y: number, mode: FillMode = this.fillMode, useBg = false): void {
+    this.begin('Fill');
+    for (const [mx, my] of this.mirrors(x, y)) this.flood(mx, my, mode, useBg);
+    this.end();
+  }
+
+  private flood(x: number, y: number, mode: FillMode, useBg: boolean): void {
     if (!this.doc.inside(x, y)) return;
     const [sc, sa] = this.get(x, y);
     const attr = useBg ? pack(this.bg, this.bg) : this.attr;
@@ -600,7 +664,6 @@ export class Editor {
       mode === 'colour' ? [c, attr] : mode === 'char' ? [this.brushChar, a] : [useBg ? ' ' : this.brushChar, attr];
     const [rc, ra] = result(sc, sa);
     if (rc === sc && ra === sa) return;
-    this.begin('Fill');
     const seen = new Uint8Array(this.doc.width * this.doc.height);
     const stack = [[x, y]];
     while (stack.length) {
@@ -612,11 +675,16 @@ export class Editor {
       this.set(cx, cy, ...result(c, a));
       stack.push([cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]);
     }
+  }
+
+  /** Flood fill in half-block pixels, and from the mirror images of the start. */
+  halfFill(px: number, py: number, color: number): void {
+    this.begin('Fill');
+    for (const [mx, my] of this.mirrors(px, py, this.doc.width, this.doc.height * 2)) this.halfFlood(mx, my, color);
     this.end();
   }
 
-  /** Flood fill in half-block pixels. */
-  halfFill(px: number, py: number, color: number): void {
+  private halfFlood(px: number, py: number, color: number): void {
     const W = this.doc.width, H = this.doc.height * 2;
     const read = (x: number, y: number) => {
       const [c, a] = this.get(x, Math.floor(y / 2));
@@ -625,7 +693,6 @@ export class Editor {
     if (px < 0 || py < 0 || px >= W || py >= H) return;
     const start = read(px, py);
     if (start === color) return;
-    this.begin('Fill');
     const seen = new Uint8Array(W * H);
     const stack = [[px, py]];
     while (stack.length) {
@@ -636,7 +703,6 @@ export class Editor {
       this.halfPixel(x, y, color);
       stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
     }
-    this.end();
   }
 
   charsetChar(i: number): string {
@@ -783,6 +849,24 @@ export class Editor {
     if (doc.ice) this.blink = false;
     this.emit('doc');
   }
+}
+
+/** Cells of an ellipse inscribed in r: every cell inside when filled, else the edge cells. */
+export function ellipseCells(r: Rect, filled: boolean): number[][] {
+  const cx = r.x + (r.w - 1) / 2, cy = r.y + (r.h - 1) / 2;
+  const rx = r.w / 2, ry = r.h / 2;
+  const inside = (x: number, y: number) => {
+    const dx = (x - cx) / rx, dy = (y - cy) / ry;
+    return dx * dx + dy * dy <= 1.0001;
+  };
+  const cells: number[][] = [];
+  for (let y = r.y; y < r.y + r.h; y++) {
+    for (let x = r.x; x < r.x + r.w; x++) {
+      if (!inside(x, y)) continue;
+      if (filled || !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1)) cells.push([x, y]);
+    }
+  }
+  return cells;
 }
 
 /** Cells on a line (Bresenham). */

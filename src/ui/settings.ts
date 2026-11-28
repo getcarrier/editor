@@ -2,7 +2,7 @@ import type { ColorMode } from '../core/attr';
 import { DISPLAY_CODES } from '../core/codes';
 import { ArtDocument, DocumentJSON } from '../core/document';
 import type { Screen } from '../core/preview';
-import type { FillMode, Stroke, Tool } from './editor';
+import { DEFAULT_STROKES, type FillMode, type Stroke, type Tool } from './editor';
 
 export interface Settings {
   theme: 'light' | 'dark';
@@ -12,7 +12,14 @@ export interface Settings {
   fg: number;
   bg: number;
   tool: Tool;
-  stroke: Stroke;
+  strokes: Partial<Record<Tool, Stroke>>;
+  brushChar: string;
+  mirrorX: boolean;
+  mirrorY: boolean;
+  /** Zoom to fit the canvas area; manual zoom turns it off. */
+  fit: boolean;
+  /** Side panel shown; null until chosen (then it follows the window width). */
+  sidebar: boolean | null;
   fillMode: FillMode;
   rectFilled: boolean;
   charset: number;
@@ -35,7 +42,12 @@ export function defaults(): Settings {
     fg: 7,
     bg: 0,
     tool: 'type',
-    stroke: 'char',
+    strokes: { ...DEFAULT_STROKES },
+    brushChar: '░',
+    mirrorX: false,
+    mirrorY: false,
+    fit: true,
+    sidebar: null,
     fillMode: 'both',
     rectFilled: false,
     charset: 0,
@@ -51,7 +63,7 @@ export function loadSettings(): Settings {
   const d = defaults();
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? '{}');
-    return { ...d, ...s, preview: { ...d.preview, ...(s.preview ?? {}) }, values: { ...d.values, ...(s.values ?? {}) } };
+    return { ...d, ...s, strokes: { ...d.strokes, ...(s.strokes ?? {}) }, preview: { ...d.preview, ...(s.preview ?? {}) }, values: { ...d.values, ...(s.values ?? {}) } };
   } catch {
     return d;
   }
@@ -78,10 +90,18 @@ export function loadAutosave(): { doc: ArtDocument; modified: boolean } | null {
 
 /** Returns false when local storage refused the document (too large or blocked). */
 export function autosave(doc: ArtDocument, modified: boolean): boolean {
+  const json = doc.toJSON();
   try {
-    localStorage.setItem(DOC, JSON.stringify({ doc: doc.toJSON(), modified }));
+    localStorage.setItem(DOC, JSON.stringify({ doc: json, modified }));
     return true;
   } catch {
-    return false;
+    // A large reference picture can exceed the quota: keep the art at least.
+    if (!json.reference) return false;
+    try {
+      localStorage.setItem(DOC, JSON.stringify({ doc: { ...json, reference: null }, modified }));
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

@@ -149,10 +149,11 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ['Arrows, Enter, Esc', 'Move, place, cancel a floating block'], ['Alt-drag', 'Drag a copy'],
   ]],
   ['Rows and columns', [['Alt+Down, Alt+Up', 'Insert, delete row'], ['Alt+Right, Alt+Left', 'Insert, delete column']]],
-  ['Tools', [['Alt+T S B H D L R F E', 'Type, select, brush, half blocks, shade, line, rectangle, fill, eyedropper'], ['Alt+1 … Alt+9', 'The same tools in order']]],
+  ['Tools', [['Alt+T S B H D L R O F E', 'Type, select, brush, half blocks, shade, line, rectangle, ellipse, fill, eyedropper'], ['Alt+1 … Alt+9', 'The first nine tools in order']]],
+  ['Touch and pen', [['One finger, pen', 'Draw with the current tool'], ['Two fingers', 'Pan and pinch to zoom'], ['Middle button drag', 'Pan']]],
   ['File and view', [
     ['Ctrl+S', 'Save (download)'], ['Ctrl+O', 'Open'], ['Alt+N', 'New'], ['Ctrl+Z, Ctrl+Y', 'Undo, redo'],
-    ['Ctrl+= Ctrl+- Ctrl+0', 'Zoom in, out, actual size'], ['Ctrl+wheel', 'Zoom'], ['Alt+G', 'Grid'], ['Alt+C', 'Code highlights'],
+    ['Ctrl+= Ctrl+- Ctrl+0', 'Zoom in, out, actual size'], ['Alt+0', 'Fit the canvas to the window'], ['Ctrl+wheel', 'Zoom'], ['Alt+\\', 'Side panel'], ['Alt+G', 'Grid'], ['Alt+C', 'Code highlights'], ['Ctrl+Shift+C', 'Copy as ANSI text'],
     ['Alt+P', 'Edit or preview'], ['Arrows in preview', 'Move the lightbar'], ['Ctrl+/', 'This list'],
   ]],
 ];

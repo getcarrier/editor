@@ -6,6 +6,7 @@ import type { CodeUse } from '../core/validate';
 import type { View } from '../core/views';
 import { CELL_H, CELL_W, drawCell } from '../render/glyphs';
 import { Editor, Rect, normRect } from './editor';
+import { MAX_ZOOM, MIN_ZOOM, fitZoom, stepZoom } from './zoom';
 
 export interface Overlay {
   codes: CodeUse[];
@@ -35,6 +36,13 @@ export class CanvasView {
   rubber: Rect | null = null;
   private blinkOn = true;
   private lastFloat: Rect | null = null;
+  private refImg: HTMLImageElement;
+  /** Active touch/pen pointers, for two-finger pan and pinch zoom. */
+  private pointers = new Map<number, { x: number; y: number }>();
+  private gesture: { dist: number; zoom: number; cx: number; cy: number; sl: number; st: number } | null = null;
+  private pan: { x: number; y: number; sl: number; st: number } | null = null;
+  /** Called when the user zooms by hand (fit turns off). */
+  onManualZoom: () => void = () => {};
   private drag: { button: number; x: number; y: number; px: number; py: number; half: number; startX: number; startY: number; startHalf: number; moved: boolean; inSelection: boolean } | null = null;
   onHover: (x: number, y: number) => void = () => {};
 
@@ -49,7 +57,11 @@ export class CanvasView {
     this.base.className = 'art';
     this.over = document.createElement('canvas');
     this.over.className = 'overlay';
-    this.board.append(this.base, this.over);
+    this.refImg = document.createElement('img');
+    this.refImg.className = 'reference';
+    this.refImg.alt = '';
+    this.refImg.draggable = false;
+    this.board.append(this.base, this.refImg, this.over);
     this.el.append(this.board);
     this.ctx = this.base.getContext('2d')!;
     this.octx = this.over.getContext('2d')!;
@@ -77,9 +89,21 @@ export class CanvasView {
     this.el.addEventListener('wheel', (e) => {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
-      this.setZoom(this.zoom + (e.deltaY < 0 ? 1 : -1));
+      this.zoomBy(e.deltaY < 0 ? 1 : -1, e.clientX, e.clientY);
     }, { passive: false });
-    window.addEventListener('resize', () => this.drawOverlay());
+    // Middle button drags the view, anywhere on the stage.
+    this.el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 1) return;
+      e.preventDefault();
+      this.pan = { x: e.clientX, y: e.clientY, sl: this.el.scrollLeft, st: this.el.scrollTop };
+      this.el.setPointerCapture(e.pointerId);
+    });
+    this.el.addEventListener('pointermove', (e) => {
+      if (!this.pan) return;
+      this.el.scrollLeft = this.pan.sl - (e.clientX - this.pan.x);
+      this.el.scrollTop = this.pan.st - (e.clientY - this.pan.y);
+    });
+    this.el.addEventListener('pointerup', () => (this.pan = null));
     setInterval(() => {
       this.blinkOn = !this.blinkOn;
       if (reduceMotion()) { this.blinkOn = true; return; }
@@ -90,20 +114,53 @@ export class CanvasView {
   get cols(): number { return this.preview ? this.preview.cols : this.editor.doc.width; }
   get rows(): number { return this.preview ? this.preview.rows : this.editor.doc.height; }
 
-  /** Whether the board is wider than the stage at the current zoom. */
-  overflows(): boolean {
-    return this.cols * CELL_W * this.zoom > this.el.clientWidth - 48;
+  private get dpr(): number {
+    return window.devicePixelRatio || 1;
   }
 
-  /** The largest whole zoom (up to 3) at which the art fits the stage's width. */
+  /** The largest whole-device-pixel zoom at which the canvas fits the stage. */
   fit(): void {
-    const avail = this.el.clientWidth - 48;
-    this.setZoom(Math.max(1, Math.min(3, Math.floor(avail / (this.cols * CELL_W)))));
+    const pad = 2 * parseFloat(getComputedStyle(this.el).paddingLeft || '24');
+    this.setZoom(fitZoom(this.el.clientWidth - pad, this.el.clientHeight - pad, this.cols, this.rows, this.dpr));
   }
 
   setZoom(z: number): void {
-    this.zoom = Math.max(1, Math.min(8, Math.round(z)));
+    const d = Math.max(1, Math.round(this.dpr));
+    this.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z * d) / d));
     this.layout(false);
+  }
+
+  /** Zoom one step, keeping the point under (cx, cy) in place. Turns fit off. */
+  zoomBy(dir: 1 | -1, cx?: number, cy?: number): void {
+    this.zoomTo(stepZoom(this.zoom, dir, this.dpr), cx, cy);
+  }
+
+  zoomTo(z: number, cx?: number, cy?: number): void {
+    const r = this.board.getBoundingClientRect();
+    const fx = cx === undefined ? 0.5 : (cx - r.left) / r.width;
+    const fy = cy === undefined ? 0.5 : (cy - r.top) / r.height;
+    const before = { x: r.left + fx * r.width, y: r.top + fy * r.height };
+    this.setZoom(z);
+    const after = this.board.getBoundingClientRect();
+    this.el.scrollLeft += after.left + fx * after.width - before.x;
+    this.el.scrollTop += after.top + fy * after.height - before.y;
+    this.onManualZoom();
+  }
+
+  /** Place the reference picture (or hide it). */
+  showReference(): void {
+    const ref = this.preview ? null : this.editor.doc.reference;
+    const img = this.refImg;
+    if (!ref || !ref.visible) {
+      img.hidden = true;
+      return;
+    }
+    if (img.getAttribute('src') !== ref.src) img.src = ref.src;
+    img.hidden = false;
+    img.style.opacity = String(ref.opacity);
+    img.style.left = `${ref.x * CELL_W * this.zoom}px`;
+    img.style.top = `${ref.y * CELL_H * this.zoom}px`;
+    img.style.width = `${ref.width * CELL_W * this.zoom}px`;
   }
 
   /** Size the canvases and repaint everything. */
@@ -120,6 +177,7 @@ export class CanvasView {
     this.over.width = Math.round(w * this.zoom * dpr);
     this.over.height = Math.round(h * this.zoom * dpr);
     if (repaint) this.paint({ x: 0, y: 0, w: this.cols, h: this.rows });
+    this.showReference();
     this.drawOverlay();
   }
 
@@ -223,6 +281,18 @@ export class CanvasView {
       }
     }
 
+    // Mirror lines for the tools that draw mirrored.
+    if ((e.mirrorX || e.mirrorY) && ['brush', 'half', 'shade', 'fill'].includes(e.tool)) {
+      ctx.setLineDash([6 * dpr, 4 * dpr]);
+      ctx.strokeStyle = 'rgba(255,85,255,0.75)';
+      ctx.lineWidth = Math.max(1, dpr);
+      ctx.beginPath();
+      if (e.mirrorX) { const px = Math.round((this.cols / 2) * cw) + 0.5; ctx.moveTo(px, 0); ctx.lineTo(px, this.over.height); }
+      if (e.mirrorY) { const py = Math.round((this.rows / 2) * ch) + 0.5; ctx.moveTo(0, py); ctx.lineTo(this.over.width, py); }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     const sel = e.selection;
     if (sel) this.ants(sel, s);
     if (e.floating) this.ants({ x: e.floating.x, y: e.floating.y, w: e.floating.w, h: e.floating.h }, s, true);
@@ -304,10 +374,58 @@ export class CanvasView {
     return !!f && x >= f.x && y >= f.y && x < f.x + f.w && y < f.y + f.h;
   }
 
+  /** Two fingers on the canvas pan and pinch-zoom; one finger or a pen draws. */
+  private touchDown(ev: PointerEvent): boolean {
+    if (ev.pointerType !== 'touch') return false;
+    this.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (this.pointers.size === 2) {
+      // The second finger turns a stroke that just started into a gesture.
+      const e = this.editor;
+      if (this.drag) {
+        if (e.busy && !e.floating) { e.revertOp(); e.end(); }
+        e.endStroke();
+        this.drag = null;
+      }
+      const [a, b] = [...this.pointers.values()];
+      this.gesture = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, zoom: this.zoom, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, sl: this.el.scrollLeft, st: this.el.scrollTop };
+      return true;
+    }
+    return this.pointers.size > 2 || this.gesture !== null;
+  }
+
+  private touchMove(ev: PointerEvent): boolean {
+    if (ev.pointerType !== 'touch' || !this.pointers.has(ev.pointerId)) return false;
+    this.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    const g = this.gesture;
+    if (!g || this.pointers.size < 2) return g !== null;
+    const [a, b] = [...this.pointers.values()];
+    const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+    const target = g.zoom * (Math.hypot(a.x - b.x, a.y - b.y) / g.dist);
+    const d = Math.max(1, Math.round(this.dpr));
+    const snapped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(target * d) / d));
+    if (snapped !== this.zoom) this.zoomTo(snapped, cx, cy);
+    this.el.scrollLeft -= cx - g.cx;
+    this.el.scrollTop -= cy - g.cy;
+    g.cx = cx;
+    g.cy = cy;
+    return true;
+  }
+
+  private touchUp(ev: PointerEvent): boolean {
+    if (ev.pointerType !== 'touch') return false;
+    this.pointers.delete(ev.pointerId);
+    if (this.gesture) {
+      if (this.pointers.size === 0) this.gesture = null;
+      return true;
+    }
+    return false;
+  }
+
   private down(ev: PointerEvent): void {
     if (this.preview) return;
     this.el.focus({ preventScroll: true });
-    if (ev.button > 2) return;
+    if (ev.button > 2 || ev.button === 1) return;
+    if (this.touchDown(ev)) return;
     this.over.setPointerCapture(ev.pointerId);
     const { x, y, half } = this.cellAt(ev);
     const e = this.editor;
@@ -337,17 +455,18 @@ export class CanvasView {
         break;
       case 'half':
         e.begin('Half blocks');
-        e.halfPixel(x, half, right ? e.bg : e.fg);
+        e.halfStroke(null, null, x, half, right ? e.bg : e.fg);
         e.flush();
         break;
       case 'shade':
         e.begin('Shade');
-        e.shade(x, y, !right);
+        e.shadeAt(x, y, !right);
         e.flush();
         break;
       case 'line':
       case 'rect':
-        e.begin(e.tool === 'line' ? 'Line' : 'Rectangle');
+      case 'ellipse':
+        e.begin(e.tool === 'line' ? 'Line' : e.tool === 'rect' ? 'Rectangle' : 'Ellipse');
         this.shape(x, y, half, right);
         break;
       case 'fill':
@@ -367,14 +486,17 @@ export class CanvasView {
     if (e.stroke === 'half') {
       const colour = right ? e.bg : e.fg;
       if (e.tool === 'line') e.halfLine(d.startX, d.startHalf, x, half, colour);
+      else if (e.tool === 'ellipse') e.ellipse(normRect(d.startX, d.startHalf, x, half), colour);
       else e.halfRect(normRect(d.startX, d.startHalf, x, half), colour, e.rectFilled);
     } else if (e.tool === 'line') e.line(d.startX, d.startY, x, y);
+    else if (e.tool === 'ellipse') e.ellipse(normRect(d.startX, d.startY, x, y));
     else e.rect(normRect(d.startX, d.startY, x, y));
     e.flush();
   }
 
   private move(ev: PointerEvent): void {
     if (this.preview) return;
+    if (this.touchMove(ev)) return;
     const { x, y, half } = this.cellAt(ev);
     if (!this.hover || this.hover.x !== x || this.hover.y !== y || this.hover.half !== half) {
       this.hover = { x, y, half };
@@ -405,14 +527,15 @@ export class CanvasView {
           e.flush();
           break;
         case 'half':
-          e.halfLine(d.x, d.half, x, half, right ? e.bg : e.fg);
+          e.halfStroke(d.x, d.half, x, half, right ? e.bg : e.fg);
           e.flush();
           break;
         case 'shade':
-          if (x !== d.x || y !== d.y) { e.shade(x, y, !right); e.flush(); }
+          if (x !== d.x || y !== d.y) { e.shadeAt(x, y, !right); e.flush(); }
           break;
         case 'line':
         case 'rect':
+        case 'ellipse':
           this.shape(x, y, half, right);
           break;
         case 'pick':
@@ -427,6 +550,7 @@ export class CanvasView {
   }
 
   private up(ev: PointerEvent): void {
+    if (this.touchUp(ev)) return;
     const d = this.drag;
     this.drag = null;
     if (!d) return;

@@ -12,6 +12,19 @@ export interface Layer {
   attrs: Uint16Array;
 }
 
+/** A picture shown over the canvas to trace; kept in project files, never in the art. */
+export interface Reference {
+  src: string;
+  name: string;
+  visible: boolean;
+  opacity: number;
+  /** Offset in cells. */
+  x: number;
+  y: number;
+  /** Width of the picture in cells. */
+  width: number;
+}
+
 export interface DocumentJSON {
   width: number;
   height: number;
@@ -20,6 +33,7 @@ export interface DocumentJSON {
   name: ArtName;
   ice: boolean;
   sauce: Sauce | null;
+  reference?: Reference | null;
 }
 
 export const DEFAULT_WIDTH = 80;
@@ -37,6 +51,7 @@ export function blankLayer(name: string, width: number, height: number, transpar
 export class ArtDocument {
   layers: Layer[];
   active = 0;
+  reference: Reference | null = null;
 
   constructor(
     public width = DEFAULT_WIDTH,
@@ -167,6 +182,7 @@ export class ArtDocument {
       name: { ...this.name },
       ice: this.ice,
       sauce: this.sauce ? { ...this.sauce, comments: [...this.sauce.comments] } : null,
+      reference: this.reference ? { ...this.reference } : null,
     };
   }
 
@@ -174,6 +190,7 @@ export class ArtDocument {
     const doc = new ArtDocument(j.width, j.height, j.name, j.ice, j.sauce);
     doc.layers = j.layers.map((l) => ({ name: l.name, visible: l.visible, chars: JSON.parse(l.chars), attrs: Uint16Array.from(l.attrs) }));
     doc.active = Math.min(j.active, doc.layers.length - 1);
+    doc.reference = j.reference ?? null;
     return doc;
   }
 

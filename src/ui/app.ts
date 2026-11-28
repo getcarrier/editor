@@ -6,6 +6,7 @@ import { buildPreview, screenFor } from '../core/preview';
 import { html as carrierHtml } from '../core/renderer';
 import { PROFILES, Term, profile } from '../core/term';
 import { Report, check } from '../core/validate';
+import { ansiToCells, cellsToAnsi, cellsToText, looksLikeAnsi } from '../core/clipboard';
 import fontUrl from '../assets/Web437_IBM_VGA_8x16.woff?url';
 import markUrl from '../assets/carrier-mark-flat.svg?url';
 import { CanvasView } from './canvasview';
@@ -49,7 +50,10 @@ export class App {
     e.fg = this.settings.fg;
     e.bg = this.settings.bg;
     e.tool = this.settings.tool;
-    e.stroke = this.settings.stroke;
+    e.strokes = { ...this.settings.strokes };
+    e.brushChar = this.settings.brushChar || e.brushChar;
+    e.mirrorX = this.settings.mirrorX;
+    e.mirrorY = this.settings.mirrorY;
     e.fillMode = this.settings.fillMode;
     e.rectFilled = this.settings.rectFilled;
     e.charset = Math.min(this.settings.charset, CHARSETS.length - 1);
@@ -58,6 +62,7 @@ export class App {
     this.view.grid = this.settings.grid;
     this.view.showCodes = this.settings.showCodes;
     this.view.onHover = (x, y) => this.hovered(x, y);
+    this.view.onManualZoom = () => { this.settings.fit = false; this.persist(); };
     this.applyTheme();
     this.build();
 
@@ -82,7 +87,13 @@ export class App {
     document.addEventListener('click', (ev) => { if (!(ev.target as HTMLElement).closest('.menu')) this.closeMenus(); });
 
     this.view.layout();
-    if (this.view.overflows()) this.view.fit();
+    this.applySidebar();
+    if (this.settings.fit) this.view.fit();
+    let resizeTimer = 0;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => this.relayout(), 80);
+    });
     this.runCheck();
     this.refresh(true);
     this.view.el.focus();
@@ -90,7 +101,7 @@ export class App {
 
   /** After a new document arrives: fit it, check it, show it. */
   private loaded(): void {
-    this.view.fit();
+    if (this.settings.fit) this.view.fit();
     this.persist();
     this.runCheck();
     if (this.mode === 'preview') this.showPreview();
@@ -129,7 +140,8 @@ export class App {
     this.sidebar = new Sidebar(this);
 
     const center = h('main.center', {}, this.context, this.view.el, this.dock);
-    clear(this.root).append(top, h('div.workspace', {}, tools, center, this.sidebar.el), this.status);
+    const reopen = h('button.sidebar-open', { type: 'button', title: 'Show the side panel (Alt+\\)', 'aria-label': 'Show the side panel', onclick: () => this.toggleSidebar(true) }, 'Panel');
+    clear(this.root).append(top, h('div.workspace', {}, tools, center, this.sidebar.el, reopen), this.status);
   }
 
   private menubar(): HTMLElement {
@@ -154,7 +166,9 @@ export class App {
         '-',
         ['Cut', 'Ctrl+X', () => e().cut()],
         ['Copy', 'Ctrl+C', () => e().copy()],
-        ['Paste', 'Ctrl+V', () => e().float()],
+        ['Copy as ANSI text', 'Ctrl+Shift+C', () => void this.copyAs('ansi')],
+        ['Copy as plain text', '', () => void this.copyAs('text')],
+        ['Paste', 'Ctrl+V', () => void this.pasteFromClipboard()],
         '-',
         ['Select all', 'Ctrl+A', () => e().select({ x: 0, y: 0, w: e().doc.width, h: e().doc.height })],
         ['Fill selection', 'F', () => e().fillRect()],
@@ -180,6 +194,8 @@ export class App {
         ['Zoom in', 'Ctrl+=', () => this.zoom(1)],
         ['Zoom out', 'Ctrl+-', () => this.zoom(-1)],
         ['Actual size', 'Ctrl+0', () => this.zoom(0)],
+        ['Fit', 'Alt+0', () => this.fit()],
+        ['Side panel', 'Alt+\\', () => this.toggleSidebar()],
         '-',
         ['Grid', 'Alt+G', () => this.toggleGrid()],
         ['Code highlights', 'Alt+C', () => this.toggleCodes()],
@@ -244,6 +260,10 @@ export class App {
     }
     const stroke = (label: string, opts: [string, string][]) => select(opts, e.stroke, (v) => { e.stroke = v as typeof e.stroke; this.persist(); this.refresh(); }, { title: label });
     const filled = () => h('label.check', {}, h('input', { type: 'checkbox', checked: e.rectFilled, onchange: (ev: Event) => { e.rectFilled = (ev.target as HTMLInputElement).checked; this.persist(); } }), 'Filled');
+    const mirror = () => h('span.mirror', { role: 'group', 'aria-label': 'Mirror' },
+      h('span.mirror__label', {}, 'Mirror'),
+      h('label.check', { title: 'Mirror across the vertical centre line' }, h('input', { type: 'checkbox', checked: e.mirrorX, onchange: (ev: Event) => { e.mirrorX = (ev.target as HTMLInputElement).checked; this.persist(); this.view.drawOverlay(); } }), 'Left–right'),
+      h('label.check', { title: 'Mirror across the horizontal centre line' }, h('input', { type: 'checkbox', checked: e.mirrorY, onchange: (ev: Event) => { e.mirrorY = (ev.target as HTMLInputElement).checked; this.persist(); this.view.drawOverlay(); } }), 'Top–bottom'));
     const charBox = () => h('button.charbox', { type: 'button', title: 'Brush character: pick one in Glyphs, press an F-key, or Shift-click with the eyedropper', onclick: () => this.sidebar.show('glyphs') }, e.brushChar);
     c.append(h('span.contextbar__label', {}, TOOLS.find((t) => t.id === e.tool)!.label));
     switch (e.tool) {
@@ -257,25 +277,29 @@ export class App {
         c.append(h('span.hint', {}, e.selection ? 'Drag to move, Alt-drag to copy · F fill · K colour · E erase · X/Y flip · Esc' : 'Drag to select'));
         break;
       case 'brush':
-        c.append(stroke('Brush', [['char', 'Character'], ['single', 'Single lines'], ['double', 'Double lines']]), charBox(), h('span.hint', {}, 'Right button erases'));
+        c.append(stroke('Brush', [['char', 'Character'], ['single', 'Single lines'], ['double', 'Double lines']]), charBox(), mirror(), h('span.hint', {}, 'Right button erases'));
         break;
       case 'half':
-        c.append(h('span.hint', {}, 'Left: foreground · right: background · two pixels per cell'));
+        c.append(mirror(), h('span.hint', {}, 'Left: foreground · right: background · two pixels per cell'));
         break;
       case 'shade':
-        c.append(h('span.hint', {}, `${'░▒▓█'} Left: denser · right: lighter`));
+        c.append(mirror(), h('span.hint', {}, `${'░▒▓█'} Left: denser · right: lighter`));
         break;
       case 'line':
         c.append(stroke('Line', [['char', 'Character'], ['half', 'Half blocks'], ['single', 'Single lines'], ['double', 'Double lines']]), e.stroke === 'char' ? charBox() : '');
         break;
       case 'rect':
-        c.append(stroke('Rectangle', [['char', 'Character'], ['half', 'Half blocks'], ['single', 'Single box'], ['double', 'Double box']]), filled(), e.stroke === 'char' ? charBox() : '');
+        c.append(stroke('Rectangle', [['single', 'Single box'], ['double', 'Double box'], ['char', 'Character'], ['half', 'Half blocks']]), filled(), e.stroke === 'char' ? charBox() : '');
+        break;
+      case 'ellipse':
+        c.append(stroke('Ellipse', [['char', 'Character'], ['half', 'Half blocks']]), filled(), e.stroke === 'char' ? charBox() : '', h('span.hint', {}, 'Drag the box it fits in'));
         break;
       case 'fill':
         c.append(
           select([['both', 'Character and colour'], ['colour', 'Colour only'], ['char', 'Character only']], e.fillMode, (v) => { e.fillMode = v as typeof e.fillMode; this.persist(); }, { title: 'What to fill' }),
           stroke('Fill', [['char', 'Cells'], ['half', 'Half-block pixels']]),
           charBox(),
+          mirror(),
         );
         break;
       case 'pick':
@@ -362,7 +386,7 @@ export class App {
   persist(): void {
     const e = this.editor;
     Object.assign(this.settings, {
-      fg: e.fg, bg: e.bg, tool: e.tool, stroke: e.stroke, fillMode: e.fillMode, rectFilled: e.rectFilled, charset: e.charset,
+      fg: e.fg, bg: e.bg, tool: e.tool, strokes: { ...e.strokes }, brushChar: e.brushChar, mirrorX: e.mirrorX, mirrorY: e.mirrorY, fillMode: e.fillMode, rectFilled: e.rectFilled, charset: e.charset,
       zoom: this.view.zoom, grid: this.view.grid, showCodes: this.view.showCodes,
     });
     saveSettings(this.settings);
@@ -422,9 +446,40 @@ export class App {
     }, 1000 / 30);
   }
 
-  zoom(dir: number): void {
-    this.view.setZoom(dir === 0 ? 1 : this.view.zoom + dir);
+  /** Fit the canvas to its area, and keep fitting as the window changes. */
+  fit(): void {
+    this.settings.fit = true;
+    this.view.fit();
     this.persist();
+  }
+
+  /** After the window or the panels change size. */
+  relayout(): void {
+    this.applySidebar();
+    if (this.settings.fit) this.view.fit();
+    else this.view.layout(false);
+  }
+
+  /** Show or hide the side panel (remembered). Without a choice it follows the window width. */
+  toggleSidebar(show?: boolean): void {
+    this.settings.sidebar = show ?? !this.sidebarShown();
+    saveSettings(this.settings);
+    this.applySidebar();
+    this.relayout();
+  }
+
+  sidebarShown(): boolean {
+    return this.settings.sidebar ?? window.innerWidth >= 1100;
+  }
+
+  private applySidebar(): void {
+    document.body.classList.toggle('no-sidebar', !this.sidebarShown());
+  }
+
+  /** Manual zoom: one step in or out, or actual size (0). Turns fit off. */
+  zoom(dir: number): void {
+    if (dir === 0) this.view.zoomTo(1);
+    else this.view.zoomBy(dir > 0 ? 1 : -1);
   }
 
   toggleGrid(): void {
@@ -628,12 +683,54 @@ ${carrierHtml(canvas)}
       return;
     }
     const text = ev.clipboardData?.getData('text/plain') ?? '';
+    this.pasteText(text);
+  }
+
+  /** Paste text: ANSI or pipe-coded text keeps its colours; plain text takes the current colours. */
+  pasteText(text: string): void {
+    const e = this.editor;
     if (!text) { e.float(); return; }
+    if (looksLikeAnsi(text)) {
+      e.float(ansiToCells(text, e.doc.width, e.doc.ice));
+      return;
+    }
     const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').map((l) => [...l.replace(/\t/g, '        ')]);
     const w = Math.min(e.doc.width, Math.max(1, ...lines.map((l) => l.length)));
     const clip = { w, h: lines.length, chars: [] as string[], attrs: [] as number[] };
     for (const l of lines) for (let x = 0; x < w; x++) { clip.chars.push(l[x] ?? ' '); clip.attrs.push(e.attr); }
     e.float(clip);
+  }
+
+  /** Copy the selection (or the whole art) to the system clipboard as ANSI or plain text. */
+  async copyAs(kind: 'ansi' | 'text'): Promise<void> {
+    const e = this.editor;
+    const clip = e.copy(e.selection ?? { x: 0, y: 0, w: e.doc.width, h: e.doc.usedHeight() || 1 });
+    if (!clip) return;
+    const text = kind === 'ansi' ? cellsToAnsi(clip, e.doc.cp437, e.doc.ice) : cellsToText(clip);
+    try {
+      await navigator.clipboard.writeText(text);
+      this.flash(kind === 'ansi' ? 'Copied as ANSI text' : 'Copied as plain text');
+    } catch {
+      this.flash('The browser blocked the clipboard');
+    }
+  }
+
+  async pasteFromClipboard(): Promise<void> {
+    try {
+      this.pasteText(await navigator.clipboard.readText());
+    } catch {
+      this.editor.float();
+    }
+  }
+
+  private flashTimer = 0;
+
+  /** A short message in the status bar. */
+  flash(message: string): void {
+    this.hoverInfo = message;
+    this.renderStatus();
+    clearTimeout(this.flashTimer);
+    this.flashTimer = window.setTimeout(() => { this.hoverInfo = ''; this.renderStatus(); }, 2500);
   }
 
   // ---- keyboard ------------------------------------------------------------------------------
@@ -671,6 +768,7 @@ ${carrierHtml(canvas)}
       if (k === '=' || k === '+') { done(); this.zoom(1); return; }
       if (k === '-') { done(); this.zoom(-1); return; }
       if (k === '0') { done(); this.zoom(0); return; }
+      if (k === 'c' && ev.shiftKey) { done(); void this.copyAs('ansi'); return; }
       if (ev.key === 'ArrowUp') { done(); e.setFg(e.fg + 1); this.persist(); return; }
       if (ev.key === 'ArrowDown') { done(); e.setFg(e.fg - 1); this.persist(); return; }
       if (ev.key === 'ArrowRight') { done(); e.setBg(e.bg + 1); this.persist(); return; }
@@ -695,6 +793,8 @@ ${carrierHtml(canvas)}
       switch (code) {
         case 'KeyN': done(); void this.newDocument(); return;
         case 'KeyG': done(); this.toggleGrid(); return;
+        case 'Digit0': done(); this.fit(); return;
+        case 'Backslash': done(); this.toggleSidebar(); return;
         case 'KeyC': done(); this.toggleCodes(); return;
         case 'KeyU': done(); e.pickAt(e.cursor.x, e.cursor.y); return;
         case 'KeyI': done(); e.insert = !e.insert; this.refresh(); this.view.drawOverlay(); return;

@@ -10,7 +10,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "reference": "php tools/reference.php",
-    "shots": "node tools/screenshots.mjs"
+    "shots": "node tools/screenshots.mjs",
+    "review": "node tools/review.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

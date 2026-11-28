@@ -7,6 +7,8 @@ import { newSauce, today } from '../core/sauce';
 import type { App } from './app';
 import { clear, field, h, select } from './dom';
 
+const rowsLabel = (n: number) => `${n} ${n === 1 ? 'row' : 'rows'} in use`;
+
 const TABS: [string, string][] = [['file', 'File'], ['codes', 'Codes'], ['check', 'Check'], ['layers', 'Layers'], ['glyphs', 'Glyphs']];
 const FONTS = ['IBM VGA', 'IBM VGA50', 'IBM EGA', 'IBM EGA43', 'IBM VGA 437', 'Amiga Topaz 1', 'Amiga Topaz 2', 'Amiga P0T-NOoDLE', 'Amiga MicroKnight'];
 
@@ -25,7 +27,7 @@ export class Sidebar {
         const b = h('button.tab', { type: 'button', role: 'tab', onclick: () => this.show(id) }, label);
         this.tabs.set(id, b);
         return b;
-      })),
+      }), h('button.sidebar__close', { type: 'button', title: 'Hide the side panel (Alt+\\)', 'aria-label': 'Hide the side panel', onclick: () => app.toggleSidebar(false) }, 'Hide')),
       this.body,
     );
   }
@@ -55,9 +57,16 @@ export class Sidebar {
     this.body.append(...render());
   }
 
+  /** Rows the art uses, as Carrier reads the saved file. */
+  private usedRows(): number {
+    return this.app.report?.rows ?? this.app.editor.doc.usedHeight();
+  }
+
   private updateLive(): void {
     const name = this.body.querySelector('[data-live="filename"]');
     if (name) name.textContent = fileName(this.app.editor.doc.name);
+    const rows = this.body.querySelector('[data-live="rows"]');
+    if (rows) rows.textContent = rowsLabel(this.usedRows());
   }
 
   // ---- File ----------------------------------------------------------------------------------
@@ -83,7 +92,7 @@ export class Sidebar {
       e.modified = true;
       e.emit('cells', { x: 0, y: 0, w: 0, h: 0 });
     };
-    const used = doc.usedHeight();
+    const used = this.usedRows();
 
     const sizeW = h('input', { type: 'number', min: 1, max: 1000, value: doc.width });
     const sizeH = h('input', { type: 'number', min: 1, max: 2000, value: doc.height });
@@ -109,13 +118,13 @@ export class Sidebar {
         h('div.row', {}, field('Width', sizeW), field('Height', sizeH),
           h('button.cr-btn.cr-btn--secondary.row__btn', { type: 'button', onclick: () => e.resize(parseInt(sizeW.value, 10) || doc.width, parseInt(sizeH.value, 10) || doc.height) }, 'Resize')),
         h('label.check', { title: 'Bright backgrounds instead of blinking text' }, h('input', { type: 'checkbox', checked: doc.ice, onchange: (ev: Event) => e.setIce((ev.target as HTMLInputElement).checked) }), 'iCE colours'),
-        h('p.meta', {}, `${used} ${used === 1 ? 'row' : 'rows'} in use`),
+        h('p.meta', { 'data-live': 'rows' }, rowsLabel(used)),
       ),
       h('section.panel', {},
         h('h3.panel__title', {}, 'SAUCE'),
         h('label.check', {}, h('input', {
           type: 'checkbox', checked: !!sauce, onchange: (ev: Event) => {
-            doc.sauce = (ev.target as HTMLInputElement).checked ? newSauce({ date: today(), tinfo2: Math.max(1, used), flags: doc.ice ? 1 : 0 }) : null;
+            doc.sauce = (ev.target as HTMLInputElement).checked ? newSauce({ date: today(), tinfo2: Math.max(1, this.usedRows()), flags: doc.ice ? 1 : 0 }) : null;
             e.modified = true;
             e.emit('doc');
           },
@@ -128,7 +137,7 @@ export class Sidebar {
           h('div.row', {},
             field('Date', input(sauce.date, (v) => setSauce({ date: v.replace(/\D/g, '').slice(0, 8) }), { maxlength: 8, placeholder: 'YYYYMMDD', inputmode: 'numeric' })),
             field('Height', h('input', { type: 'number', min: 0, max: 65535, value: sauce.tinfo2, onchange: (ev: Event) => setSauce({ tinfo2: parseInt((ev.target as HTMLInputElement).value, 10) || 0 }) }), 'Rows recorded in SAUCE; art:info shows it'),
-            h('button.cr-btn.cr-btn--ghost.row__btn', { type: 'button', title: 'Set the height to the rows in use', onclick: () => { setSauce({ tinfo2: used }); this.refresh(true); } }, 'Use rows in use')),
+            h('button.cr-btn.cr-btn--ghost.row__btn', { type: 'button', title: 'Set the height to the rows in use', onclick: () => { setSauce({ tinfo2: this.usedRows() }); this.refresh(true); } }, 'Use rows in use')),
           field('Font', input(sauce.font, (v) => setSauce({ font: v.slice(0, 22) }), { list: 'sauce-fonts', maxlength: 22 })),
           h('datalist#sauce-fonts', {}, ...FONTS.map((f) => h('option', { value: f }))),
           field('Comments', h('textarea', {
@@ -290,7 +299,58 @@ export class Sidebar {
           h('button.cr-btn.cr-btn--secondary', { type: 'button', disabled: ls.length < 2, onclick: () => e.deleteLayer() }, 'Delete'),
         ),
       ),
+      this.reference(),
     ];
+  }
+
+  /** A picture to trace over: shown over the art, kept in project files, never saved into the art. */
+  private reference(): HTMLElement {
+    const app = this.app;
+    const e = app.editor;
+    const ref = e.doc.reference;
+    const update = (patch: Partial<NonNullable<typeof ref>>) => {
+      if (!e.doc.reference) return;
+      e.doc.reference = { ...e.doc.reference, ...patch };
+      app.view.showReference();
+      e.emit('cells', { x: 0, y: 0, w: 0, h: 0 });
+    };
+    const load = () => {
+      const input = h('input', { type: 'file', accept: 'image/*' });
+      input.addEventListener('change', () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const img = new Image();
+          img.onload = () => {
+            e.doc.reference = { src: String(reader.result), name: file.name, visible: true, opacity: 0.4, x: 0, y: 0, width: e.doc.width };
+            app.view.showReference();
+            e.emit('cells', { x: 0, y: 0, w: 0, h: 0 });
+            this.refresh(true);
+          };
+          img.src = String(reader.result);
+        };
+        reader.readAsDataURL(file);
+      });
+      input.click();
+    };
+    const num = (label: string, value: number, min: number, max: number, step: number, set: (n: number) => void) =>
+      field(label, h('input', { type: 'number', value, min, max, step, onchange: (ev: Event) => set(parseFloat((ev.target as HTMLInputElement).value) || 0) }));
+    return h('section.panel', {},
+      h('h3.panel__title', { title: 'A picture to trace over. Kept in project files, never in the art.' }, 'Reference image'),
+      ...(ref ? [
+        h('div.filename', {}, ref.name),
+        h('label.check', {}, h('input', { type: 'checkbox', checked: ref.visible, onchange: (ev: Event) => update({ visible: (ev.target as HTMLInputElement).checked }) }), 'Show'),
+        field('Opacity', h('input', { type: 'range', min: 0.05, max: 1, step: 0.05, value: ref.opacity, 'aria-label': 'Opacity', oninput: (ev: Event) => update({ opacity: parseFloat((ev.target as HTMLInputElement).value) }) })),
+        h('div.row', {},
+          num('Column', ref.x, -1000, 1000, 1, (n) => update({ x: n })),
+          num('Row', ref.y, -2000, 2000, 1, (n) => update({ y: n })),
+          num('Width', ref.width, 1, 2000, 1, (n) => update({ width: Math.max(1, n) }))),
+        h('div.buttons', {},
+          h('button.cr-btn.cr-btn--secondary', { type: 'button', onclick: load }, 'Replace'),
+          h('button.cr-btn.cr-btn--secondary', { type: 'button', onclick: () => { e.doc.reference = null; app.view.showReference(); e.emit('cells', { x: 0, y: 0, w: 0, h: 0 }); this.refresh(true); } }, 'Remove')),
+      ] : [h('div.buttons', {}, h('button.cr-btn.cr-btn--secondary', { type: 'button', onclick: load }, 'Load image'))]),
+    );
   }
 
   // ---- Glyphs --------------------------------------------------------------------------------
