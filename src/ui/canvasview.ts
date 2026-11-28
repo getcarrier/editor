@@ -258,7 +258,7 @@ export class CanvasView {
     if (this.zoom < 2) return;
     const ctx = this.octx;
     const dpr = window.devicePixelRatio || 1;
-    ctx.font = `600 ${10 * dpr}px Inter, ui-sans-serif, system-ui, sans-serif`;
+    ctx.font = `600 ${10 * dpr}px 'Inter Variable', Inter, ui-sans-serif, system-ui, sans-serif`;
     const tw = ctx.measureText(text).width + 6 * dpr;
     const th = 13 * dpr;
     const px = Math.round(x * CELL_W * s), py = Math.max(0, Math.round(y * CELL_H * s) - th);

@@ -72,6 +72,7 @@ await shot('04-templates-dialog');
 await page.selectOption('dialog select', 'amber');
 await page.click('dialog .template:has-text("login")');
 await page.click('dialog button[value="ok"]');
+await page.waitForTimeout(300);
 await page.waitForFunction(() => window.carrier.editor.doc.name.name === 'login');
 await shot('05-login-amber-template');
 
@@ -126,7 +127,8 @@ await page.keyboard.press('ControlOrMeta+y');
 step('Save the drawing and reopen it');
 const dl2 = page.waitForEvent('download');
 await page.keyboard.press('ControlOrMeta+s');
-const drawn = join(out, 'saved-login.ans');
+mkdirSync(join(out, 'saved-art'), { recursive: true });
+const drawn = join(out, 'saved-art', 'login.ans');
 await (await dl2).saveAs(drawn);
 const before = await app(() => JSON.stringify(window.carrier.editor.doc.toCanvas().chars));
 await app(() => window.carrier.editor.modified = false);
@@ -147,6 +149,53 @@ for (const [mode, terminal] of [['rgb', 'vga'], ['bold', 'xterm'], ['cterm', 'vg
   }, [mode, terminal]);
   await shot(`09-preview-login-${mode}-${terminal}`);
 }
+
+step('Preview at 2400 bps, part way through');
+await app(() => { const a = window.carrier; Object.assign(a.settings.preview, { mode: 'rgb', terminal: 'vga', baud: 2400 }); a.showPreview(); a.refresh(); });
+await page.waitForTimeout(2500);
+await shot('09-preview-login-2400bps');
+await app(() => { const a = window.carrier; a.settings.preview.baud = 0; a.showPreview(); a.refresh(); });
+
+step('Insert display codes and a view from the Codes panel');
+await app(() => { const a = window.carrier; a.setMode('edit'); a.sidebar.show('codes'); a.editor.setCursor(5, 17); a.editor.setFg(15); });
+await page.selectOption('.sidebar select >> nth=0', 'left');
+await page.click('.code[data-code="UN"]');
+await app(() => { const a = window.carrier; a.editor.setCursor(30, 17); });
+await page.selectOption('.sidebar select >> nth=0', 'inline');
+await page.click('.code[data-code="ZZ"]').catch(() => null);
+await page.click('.code[data-code="BN"]');
+await page.waitForTimeout(400);
+await shot('09b-codes-inserted');
+await app(() => window.carrier.sidebar.show('check'));
+await shot('09c-check-panel');
+
+step('Layers, glyphs, lettering');
+await app(() => { const a = window.carrier; a.sidebar.show('layers'); a.editor.addLayer(); a.editor.setCursor(2, 9); });
+await page.click('.menu__title >> text=Art');
+await page.click('.menu__item >> text=Lettering…');
+await page.fill('dialog input[type=text]', 'CARRIER 1994');
+await shot('09d-lettering-dialog');
+await page.click('dialog button[value="ok"]');
+await page.waitForTimeout(300);
+await page.keyboard.press('Enter');
+await shot('09e-layers-lettering');
+await app(() => window.carrier.sidebar.show('glyphs'));
+await shot('09f-glyphs');
+
+step('Import an image as half blocks');
+const imgChooser = page.waitForEvent('filechooser');
+await page.click('.menu__title >> text=File');
+await page.click('.menu__item >> text=Import image as half blocks…');
+await (await imgChooser).setFiles(join(carrier, 'brand/carrier-avatar-512.png'));
+await page.waitForSelector('dialog.dlg');
+await page.fill('dialog input[type=number]', '40');
+await page.dispatchEvent('dialog input[type=number]', 'change');
+await shot('09g-import-dialog');
+await page.click('dialog button[value="ok"]');
+await page.waitForTimeout(300);
+await page.keyboard.press('Enter');
+await shot('09h-imported');
+await app(() => window.carrier.editor.undo());
 
 step('Preview the main menu lightbar in both themes');
 const main = join(carrier, 'packages/framework/kits/amber/resources/themes/amber/art/main.ans');
@@ -171,6 +220,21 @@ await app(() => window.carrier.setMode('edit'));
 const dl4 = page.waitForEvent('download');
 await app(() => window.carrier.exportHtml());
 await (await dl4).saveAs(join(out, 'export-main.html'));
+
+step('Drag and drop a file onto the window');
+const connect = join(carrier, 'packages/framework/kits/board/resources/themes/default/art/connect.ans');
+await app(([b64, name]) => {
+  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const dt = new DataTransfer();
+  dt.items.add(new File([bytes], name));
+  window.carrier.editor.modified = false;
+  window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+}, [readFileSync(connect).toString('base64'), 'connect.ans']);
+await page.waitForFunction(() => window.carrier.editor.doc.name.name === 'connect');
+console.log('  dropped connect.ans: opened');
+await app(() => window.carrier.sidebar.show('file'));
+await page.waitForTimeout(300);
+await shot('14-light-connect-dropped');
 
 step('Shortcuts and autosave');
 await page.keyboard.press('Control+/');

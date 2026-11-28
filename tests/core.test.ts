@@ -254,6 +254,12 @@ describe('check', () => {
     expect(messages).toContain('needs both %ET1');
     expect(messages).toContain('cannot be stored in a CP437 file');
     expect(messages).toContain('asks for 132 columns');
+
+    const utf = ArtDocument.open(new TextEncoder().encode('\x1b[104mx'), 'x.utf8ans');
+    expect(utf.layers[0].attrs[0] >> 4).toBe(12);
+    expect(check(utf).issues.some((i) => i.message.includes('bright background'))).toBe(false);
+    utf.name = { ...utf.name, format: 'ans' };
+    expect(check(utf).issues.some((i) => i.message.includes('bright background'))).toBe(true);
   });
 });
 

@@ -151,6 +151,11 @@ export function check(doc: ArtDocument): Report {
         }
       }
     }
+    if (!doc.ice) {
+      let bright = 0;
+      for (let y = 0; y < flat.height(); y++) for (let x = 0; x < flat.width; x++) if ((flat.attr(x, y) >> 4 & 15) >= 8) bright++;
+      if (bright) issues.push({ level: 'error', message: `${bright} ${bright === 1 ? 'cell has' : 'cells have'} a bright background, which a CP437 file can only hold with iCE colours on; they are saved dark` });
+    }
     for (const [ch, e] of bad) {
       issues.push({ level: 'warning', message: `"${ch}" cannot be stored in a CP437 file (${e.n} ${e.n === 1 ? 'cell' : 'cells'}); it is saved as the nearest character`, x: e.x, y: e.y });
     }

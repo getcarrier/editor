@@ -59,6 +59,7 @@ export function dialog(title: string, body: HTMLElement, buttons: [string, strin
     d.addEventListener('close', () => {
       resolve(d.returnValue || 'cancel');
       d.remove();
+      document.querySelector<HTMLElement>('.stage')?.focus({ preventScroll: true });
     });
     document.body.append(d);
     d.showModal();
