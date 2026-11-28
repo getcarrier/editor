@@ -1,0 +1,21 @@
+name: Deploy
+
+# carrierbbs.com is built and deployed by getcarrier/infra; this asks it to deploy after a push.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ask getcarrier/infra to deploy
+        env:
+          GH_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::DEPLOY_TOKEN is not set; skipping"
+            exit 0
+          fi
+          gh api repos/getcarrier/infra/dispatches -f event_type=deploy
