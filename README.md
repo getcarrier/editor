@@ -30,6 +30,7 @@ npm test
 | Suite | What it checks |
 |---|---|
 | `tests/conformance.test.ts` | Every stock `.ans` of the `default` and `amber` themes, plus synthetic edge-case files, against Carrier's own output: decoded text, SAUCE read and write, the cell grid, views as `art:info` finds them, display codes filled and views blanked as `ArtPresenter` does, SGR in all five colour modes, `CanvasRenderer::html()`. Stock files round-trip through the editor (open, save) byte for byte, SAUCE included, and match `php carrier art:show --html`. |
+| `tests/editor.test.ts` | Editing: box corners and joined strokes, undo/redo of cell and structural edits, insert mode, flips with mirrored glyphs, moving a selection, half-block fill, layers. |
 | `tests/core.test.ts` | Templates against `tools/art/build.php` (the seven stock screens byte for byte), SAUCE, CP437, pipe codes, display-code fields, views, file names, saving every format, half blocks, box drawing, checks, preview emulation. |
 
 The reference data in `tests/fixtures/reference/` comes from Carrier itself. To regenerate it from a Carrier checkout (default `../carrier`, read only):
