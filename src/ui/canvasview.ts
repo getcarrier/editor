@@ -331,6 +331,7 @@ export class CanvasView {
         break;
       case 'brush':
         e.begin('Brush');
+        e.beginStroke();
         e.brushTo(null, null, x, y, right);
         e.flush();
         break;
@@ -431,6 +432,7 @@ export class CanvasView {
     if (!d) return;
     if (this.over.hasPointerCapture(ev.pointerId)) this.over.releasePointerCapture(ev.pointerId);
     const e = this.editor;
+    e.endStroke();
     if (e.busy && !e.floating) e.end();
     if ((e.tool === 'select' || e.tool === 'type') && !d.moved && !e.floating) e.select(null);
     this.drawOverlay();

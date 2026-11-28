@@ -1,5 +1,5 @@
 import { DEFAULT_ATTR, bgOf, blinkOf, fgOf, pack } from '../core/attr';
-import { isBoxGlyph, linksOf, glyphFor, mergeGlyph, mirror, Links } from '../core/boxdraw';
+import { addLink, linksOf, glyphFor, mirror, Links } from '../core/boxdraw';
 import { CHARSETS, SHADES } from '../core/charsets';
 import { ArtDocument, DocumentJSON, Layer, blankLayer } from '../core/document';
 import { getPixel, setPixel } from '../core/halfblock';
@@ -493,8 +493,19 @@ export class Editor {
     for (const [cx, cy] of cells) this.set(cx, cy, this.brushChar, this.attr);
   }
 
+  /** Links each cell has gained in the current brush stroke (so a stroke's ends stay ends). */
+  private strokeLinks: Map<number, Links> | null = null;
+
+  beginStroke(): void {
+    this.strokeLinks = new Map();
+  }
+
+  endStroke(): void {
+    this.strokeLinks = null;
+  }
+
   /** Box-drawing along a path of adjacent cells, joining with what is already there. */
-  boxPath(cells: number[][], weight: 1 | 2): void {
+  boxPath(cells: number[][], weight: 1 | 2, links: Map<number, Links> = this.strokeLinks ?? new Map()): void {
     const dirTo = (a: number[], b: number[]): 0 | 1 | 2 | 3 | null =>
       b[1] < a[1] ? 0 : b[0] > a[0] ? 1 : b[1] > a[1] ? 2 : b[0] < a[0] ? 3 : null;
     const pts = cells.filter((c, i) => i === 0 || c[0] !== cells[i - 1][0] || c[1] !== cells[i - 1][1]);
@@ -505,19 +516,20 @@ export class Editor {
       if (last && last[0] !== p[0] && last[1] !== p[1]) path.push([p[0], last[1]]);
       path.push(p);
     }
-    if (path.length === 1) {
-      const [x, y] = path[0];
-      const [c] = this.get(x, y);
-      this.set(x, y, isBoxGlyph(c) ? c : weight === 2 ? '═' : '─', this.attr);
-      return;
-    }
+    const linksAt = (x: number, y: number): Links => {
+      const i = this.doc.index(x, y);
+      if (!links.has(i)) links.set(i, linksOf(this.get(x, y)[0]));
+      return links.get(i)!;
+    };
     path.forEach((p, i) => {
-      const dirs: (0 | 1 | 2 | 3)[] = [];
-      const prev = path[i - 1], next = path[i + 1];
-      if (prev) { const d = dirTo(p, prev); if (d !== null) dirs.push(d); }
-      if (next) { const d = dirTo(p, next); if (d !== null) dirs.push(d); }
-      const [c] = this.get(p[0], p[1]);
-      this.set(p[0], p[1], mergeGlyph(c, dirs, weight), this.attr);
+      if (!this.doc.inside(p[0], p[1])) return;
+      let l = linksAt(p[0], p[1]);
+      for (const n of [path[i - 1], path[i + 1]]) {
+        const d = n ? dirTo(p, n) : null;
+        if (d !== null) l = addLink(l, d, weight);
+      }
+      links.set(this.doc.index(p[0], p[1]), l);
+      this.set(p[0], p[1], l.some((v) => v) ? glyphFor(l) : weight === 2 ? '═' : '─', this.attr);
     });
   }
 
@@ -546,7 +558,7 @@ export class Editor {
       // Box lines go straight: along the longer axis.
       if (Math.abs(x1 - x0) >= Math.abs(y1 - y0)) y1 = y0;
       else x1 = x0;
-      this.boxPath(lineCells(x0, y0, x1, y1), this.stroke === 'double' ? 2 : 1);
+      this.boxPath(lineCells(x0, y0, x1, y1), this.stroke === 'double' ? 2 : 1, new Map());
       return;
     }
     for (const [x, y] of lineCells(x0, y0, x1, y1)) this.set(x, y, this.brushChar, this.attr);
@@ -557,13 +569,9 @@ export class Editor {
       const w = this.stroke === 'double' ? 2 : 1;
       const x1 = r.x + r.w - 1, y1 = r.y + r.h - 1;
       if (this.rectFilled) for (let y = r.y + 1; y < y1; y++) for (let x = r.x + 1; x < x1; x++) this.set(x, y, ' ', this.attr);
-      if (r.w === 1 || r.h === 1) { this.boxPath(lineCells(r.x, r.y, x1, y1), w as 1 | 2); return; }
+      if (r.w === 1 || r.h === 1) { this.boxPath(lineCells(r.x, r.y, x1, y1), w as 1 | 2, new Map()); return; }
       const path = [...lineCells(r.x, r.y, x1, r.y), ...lineCells(x1, r.y, x1, y1).slice(1), ...lineCells(x1, y1, r.x, y1).slice(1), ...lineCells(r.x, y1, r.x, r.y).slice(1)];
-      this.boxPath(path, w as 1 | 2);
-      // Close the corner where the path started.
-      const [c] = this.get(r.x, r.y);
-      const links = linksOf(c);
-      this.set(r.x, r.y, glyphFor([links[0], w, w, links[3]] as Links), this.attr);
+      this.boxPath(path, w as 1 | 2, new Map());
       return;
     }
     for (let y = r.y; y < r.y + r.h; y++) {
