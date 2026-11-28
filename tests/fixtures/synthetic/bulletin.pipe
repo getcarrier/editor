@@ -1,0 +1,8 @@
+Title: Synthetic bulletin
+|CL|15  Heading|08
+  ────────────
+|07  Welcome |15|BN|07, %UN.
+|$R20%UN| and |$L20%SN| and |$C20%BT|
+  |[X10 literal move |PA pause |BE bell || pipes |PI
+|12red |28bright bg|16 |99 and |CR new line
+%ET1________ %VM1

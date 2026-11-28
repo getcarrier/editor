@@ -1,0 +1,2 @@
+Plain text with CP437 bytes: ÉÍ» °±²Û ”
+|10green|07 again
